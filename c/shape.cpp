@@ -181,6 +181,19 @@ eco_bt_shape *eco_bt_shape_mesh(
     return s;
 }
 
+/*
+ * The mesh is borrowed: Echo keeps it alive for as long as the scaled one,
+ * and both read the same tree.
+ */
+eco_bt_shape *eco_bt_shape_mesh_scaled(eco_bt_shape *mesh, const eco_bt_vec3 *scaling)
+{
+    if (mesh->shape->getShapeType() != TRIANGLE_MESH_SHAPE_PROXYTYPE) {
+        return nullptr;
+    }
+
+    return wrap(new btScaledBvhTriangleMeshShape(static_cast<btBvhTriangleMeshShape *>(mesh->shape), to_bt(scaling)));
+}
+
 eco_bt_shape *eco_bt_shape_gimpact(
     const eco_bt_vec3 *vertices,
     int32_t vertex_count,
@@ -407,6 +420,7 @@ int32_t eco_bt_shape_kind(eco_bt_shape *s)
         case TERRAIN_SHAPE_PROXYTYPE:
             return 9;
         case TRIANGLE_MESH_SHAPE_PROXYTYPE:
+        case SCALED_TRIANGLE_MESH_SHAPE_PROXYTYPE:
             return 10;
         case GIMPACT_SHAPE_PROXYTYPE:
             return 11;

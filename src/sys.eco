@@ -197,6 +197,10 @@ extern {
         ptr<const int32> $indices,
         int32 $indexCount
     ) : ptr<eco_bt_shape>;
+    function eco_bt_shape_mesh_scaled as cShapeMeshScaled(
+        ptr<eco_bt_shape> $mesh,
+        ptr<const Vec3> $scaling
+    ) : ptr<eco_bt_shape>;
     function eco_bt_shape_gimpact as cShapeGimpact(
         ptr<const Vec3> $vertices,
         int32 $vertexCount,

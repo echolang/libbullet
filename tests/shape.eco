@@ -135,6 +135,28 @@ test ball_rests_on_a_mesh
     assert(near($ball->position()->y, 0.5f, 0.05f));
 }
 
+test scaled_meshes_share_one_mesh
+{
+    bt::Shape $floor = guard floorMesh() else ($e) {
+        die("{$e}");
+    }
+    bt::Shape $wide = guard bt::Shape::scaled($floor, bt::Vec3(3.0f, 1.0f, 3.0f)) else ($e) {
+        die("{$e}");
+    }
+    assert($wide->kind() == bt::ShapeKind::mesh);
+    assert(bt::Shape::scaled($wide, bt::Vec3(2.0f, 2.0f, 2.0f))->failed());
+    assert(bt::Shape::scaled(bt::Shape(sphere: 1.0f), bt::Vec3(2.0f, 2.0f, 2.0f))->failed());
+
+    // off the plain floor, on the wide one
+    bt::World $world = bt::World();
+    assert(!$world->add(bt::Body($wide))->failed());
+    bt::Body $ball = bt::Body(bt::Shape(sphere: 0.5f), 1.0f, at: bt::Transform(bt::Vec3(24.0f, 3.0f, 20.0f)));
+    assert(!$world->add($ball)->failed());
+    assert($world->add(bt::Body($wide, 1.0f))->failed());
+    run($world, 180);
+    assert(near($ball->position()->y, 0.5f, 0.05f));
+}
+
 test mesh_is_static_only
 {
     bt::Shape $floor = guard floorMesh() else ($e) {

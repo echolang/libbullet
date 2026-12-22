@@ -23,6 +23,12 @@ public class Shape
      */
     private HeightSamples? $borrowed = null;
 
+    /**
+     * The mesh a scaled one reads through, kept alive as long as the
+     * shape. Null for every other shape.
+     */
+    private Shape? $mesh = null;
+
     private constructor(ptr<eco_bt_shape> $raw)
     {
         $this->raw = live($raw, 'out of memory creating a shape');
@@ -158,6 +164,22 @@ public class Shape
             $indices->data(),
             $indices->count() as int32
         )));
+    }
+
+    /**
+     * `$mesh` at another size, reading its triangles and its tree in
+     * place: many sizes of one mesh cost one tree. Static only, like the
+     * mesh. Refuses a shape `mesh` did not make, a scaled one included.
+     */
+    public static function scaled(Shape $mesh, Vec3 $scaling) : result<Shape, Error>
+    {
+        if ($mesh->kind() != ShapeKind::mesh || $mesh->mesh != null) {
+            return .error(.notMesh);
+        }
+
+        $shape = Shape(cShapeMeshScaled($mesh->raw, &$scaling));
+        $shape->mesh = $mesh;
+        return .ok($shape);
     }
 
     /**

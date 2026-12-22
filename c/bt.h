@@ -430,6 +430,8 @@ eco_bt_shape *eco_bt_shape_mesh(
     const int32_t *indices,
     int32_t index_count
 );
+/* A mesh shape at another size over the same triangles and tree; null when `mesh` is not one. */
+eco_bt_shape *eco_bt_shape_mesh_scaled(eco_bt_shape *mesh, const eco_bt_vec3 *scaling);
 eco_bt_shape *eco_bt_shape_gimpact(
     const eco_bt_vec3 *vertices,
     int32_t vertex_count,

@@ -18,6 +18,7 @@ public enum Error
     case notInWorld;
     case notConvex;
     case notCompound;
+    case notMesh;
     case staticOnly;
     case emptyMesh;
     case badTriangles(int32 $indices);
@@ -40,6 +41,7 @@ public enum Error
             Error::notInWorld => 'not in this world',
             Error::notConvex => 'needs a convex shape',
             Error::notCompound => 'not a compound shape',
+            Error::notMesh => 'needs a plain triangle mesh shape',
             Error::staticOnly => 'this shape only works on a static or kinematic body',
             Error::emptyMesh => 'a mesh needs at least one triangle',
             Error::badTriangles($indices) => "a mesh needs three indices per triangle, got {$indices}",
