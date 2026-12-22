@@ -33,6 +33,27 @@ subject to the following restrictions:
 #include <semaphore.h>
 #include <unistd.h>  //for sysconf
 
+// Changed from upstream (libbullet): macOS has no unnamed POSIX semaphores, and the named ones
+// Bullet opened there were never unlinked. They outlive the process, so every run leaked some until
+// the system limit was reached and the next one exited without a word. Dispatch semaphores have
+// neither names nor a limit.
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#include <stdlib.h>
+typedef struct dispatch_semaphore_s btSem;
+static int waitSem(btSem* semaphore) { return (int)dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER); }
+static int postSem(btSem* semaphore)
+{
+	// returns whether a thread was woken, not an error
+	dispatch_semaphore_signal(semaphore);
+	return 0;
+}
+#else
+typedef sem_t btSem;
+static int waitSem(btSem* semaphore) { return sem_wait(semaphore); }
+static int postSem(btSem* semaphore) { return sem_post(semaphore); }
+#endif
+
 ///
 /// getNumHardwareThreads()
 ///
@@ -72,11 +93,11 @@ public:
 
 		pthread_t thread;
 		//each tread will wait until this signal to start its work
-		sem_t* startSemaphore;
+		btSem* startSemaphore;
 		btCriticalSection* m_cs;
 		// this is a copy of m_mainSemaphore,
 		//each tread will signal once it is finished with its work
-		sem_t* m_mainSemaphore;
+		btSem* m_mainSemaphore;
 		unsigned long threadUsed;
 	};
 
@@ -85,7 +106,7 @@ private:
 
 	btAlignedObjectArray<btThreadStatus> m_activeThreadStatus;
 	// m_mainSemaphoresemaphore will signal, if and how many threads are finished with their work
-	sem_t* m_mainSemaphore;
+	btSem* m_mainSemaphore;
 	int m_numThreads;
 	UINT64 m_startedThreadsMask;
 	void startThreads(const ConstructionInfo& threadInfo);
@@ -132,40 +153,27 @@ btThreadSupportPosix::~btThreadSupportPosix()
 	m_cs=0;
 }
 
-#if (defined(__APPLE__))
-#define NAMED_SEMAPHORES
-#endif
-
-static sem_t* createSem(const char* baseName)
+static btSem* createSem(const char* baseName)
 {
-	static int semCount = 0;
-#ifdef NAMED_SEMAPHORES
-	/// Named semaphore begin
-	char name[32];
-	snprintf(name, 32, "/%8.s-%4.d-%4.4d", baseName, getpid(), semCount++);
-	sem_t* tempSem = sem_open(name, O_CREAT, 0600, 0);
-
-	if (tempSem != reinterpret_cast<sem_t*>(SEM_FAILED))
+	(void)baseName;
+#if defined(__APPLE__)
+	btSem* tempSem = dispatch_semaphore_create(0);
+	if (tempSem == NULL)
 	{
-		//        printf("Created \"%s\" Semaphore %p\n", name, tempSem);
-	}
-	else
-	{
-		//printf("Error creating Semaphore %d\n", errno);
+		fprintf(stderr, "Bullet: no semaphore for the thread support\n");
 		exit(-1);
 	}
-	/// Named semaphore end
 #else
-	sem_t* tempSem = new sem_t;
+	btSem* tempSem = new sem_t;
 	checkPThreadFunction(sem_init(tempSem, 0, 0));
 #endif
 	return tempSem;
 }
 
-static void destroySem(sem_t* semaphore)
+static void destroySem(btSem* semaphore)
 {
-#ifdef NAMED_SEMAPHORES
-	checkPThreadFunction(sem_close(semaphore));
+#if defined(__APPLE__)
+	dispatch_release(semaphore);
 #else
 	checkPThreadFunction(sem_destroy(semaphore));
 	delete semaphore;
@@ -178,7 +186,7 @@ static void* threadFunction(void* argument)
 
 	while (1)
 	{
-		checkPThreadFunction(sem_wait(status->startSemaphore));
+		checkPThreadFunction(waitSem(status->startSemaphore));
 		void* userPtr = status->m_userPtr;
 
 		if (userPtr)
@@ -188,7 +196,7 @@ static void* threadFunction(void* argument)
 			status->m_cs->lock();
 			status->m_status = 2;
 			status->m_cs->unlock();
-			checkPThreadFunction(sem_post(status->m_mainSemaphore));
+			checkPThreadFunction(postSem(status->m_mainSemaphore));
 			status->threadUsed++;
 		}
 		else
@@ -197,7 +205,7 @@ static void* threadFunction(void* argument)
 			status->m_cs->lock();
 			status->m_status = 3;
 			status->m_cs->unlock();
-			checkPThreadFunction(sem_post(status->m_mainSemaphore));
+			checkPThreadFunction(postSem(status->m_mainSemaphore));
 			break;
 		}
 	}
@@ -219,7 +227,7 @@ void btThreadSupportPosix::runTask(int threadIndex, void* userData)
 	m_startedThreadsMask |= UINT64(1) << threadIndex;
 
 	// fire event to start new task
-	checkPThreadFunction(sem_post(threadStatus.startSemaphore));
+	checkPThreadFunction(postSem(threadStatus.startSemaphore));
 }
 
 ///check for messages from SPUs
@@ -231,7 +239,7 @@ int btThreadSupportPosix::waitForResponse()
 	btAssert(m_activeThreadStatus.size());
 
 	// wait for any of the threads to finish
-	checkPThreadFunction(sem_wait(m_mainSemaphore));
+	checkPThreadFunction(waitSem(m_mainSemaphore));
 	// get at least one thread which has finished
 	size_t last = -1;
 
@@ -274,7 +282,7 @@ void btThreadSupportPosix::startThreads(const ConstructionInfo& threadConstructi
 	m_startedThreadsMask = 0;
 
 	m_mainSemaphore = createSem("main");
-	//checkPThreadFunction(sem_wait(mainSemaphore));
+	//checkPThreadFunction(waitSem(mainSemaphore));
 
 	for (int i = 0; i < m_numThreads; i++)
 	{
@@ -301,8 +309,8 @@ void btThreadSupportPosix::stopThreads()
 		btThreadStatus& threadStatus = m_activeThreadStatus[t];
 
 		threadStatus.m_userPtr = 0;
-		checkPThreadFunction(sem_post(threadStatus.startSemaphore));
-		checkPThreadFunction(sem_wait(m_mainSemaphore));
+		checkPThreadFunction(postSem(threadStatus.startSemaphore));
+		checkPThreadFunction(waitSem(m_mainSemaphore));
 
 		checkPThreadFunction(pthread_join(threadStatus.thread, 0));
 		destroySem(threadStatus.startSemaphore);
