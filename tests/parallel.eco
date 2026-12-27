@@ -76,3 +76,82 @@ test the_scheduler_comes_back_after_a_shutdown
     $after->advance(1.0f / 60.0f);
     bt::shutdown();
 }
+
+/**
+ * A parallel world that steps only what moves, as visu has it, over a static floor.
+ */
+internal function quietWorld() : bt::World
+{
+    bt::World $world = bt::World(threads: 2);
+    $world->setUpdateAllAabbs(false);
+    bt::Body $ground = bt::Body(bt::Shape(box: bt::Vec3(20.0f, 0.5f, 20.0f)), at: bt::Transform(bt::Vec3(0.0f, -0.5f, 0.0f)));
+    assert(!$world->add($ground)->failed());
+
+    return $world;
+}
+
+test a_driven_body_pushes_in_a_parallel_world
+{
+    bt::World $world = quietWorld();
+    bt::Body $pusher = bt::Body(bt::Shape(box: bt::Vec3(0.5f, 0.5f, 0.5f)), at: bt::Transform(bt::Vec3(-2.0f, 0.5f, 0.0f)));
+    bt::Body $crate = bt::Body(bt::Shape(box: bt::Vec3(0.5f, 0.5f, 0.5f)), 1.0f, at: bt::Transform(bt::Vec3(0.0f, 0.5f, 0.0f)));
+    assert(!$world->add($pusher)->failed());
+    assert(!$world->add($crate)->failed());
+
+    // it becomes one while it is in the world, so the world has to hear of it
+    $pusher->setKinematic(true);
+    for (int32 $i = 1; $i <= 120; $i++) {
+        $pusher->moveTo(bt::Transform(bt::Vec3(-2.0f + ($i as float32) * 0.025f, 0.5f, 0.0f)));
+        $world->advance(1.0f / 60.0f);
+    }
+    assert($crate->position()->x > 1.8f);
+}
+
+test a_static_body_given_mass_falls
+{
+    bt::World $world = quietWorld();
+    bt::Body $shelf = bt::Body(bt::Shape(box: bt::Vec3(0.5f, 0.1f, 0.5f)), at: bt::Transform(bt::Vec3(0.0f, 2.0f, 0.0f)));
+    bt::Body $crate = bt::Body(bt::Shape(box: bt::Vec3(0.25f, 0.25f, 0.25f)), 1.0f, at: bt::Transform(bt::Vec3(0.0f, 2.35f, 0.0f)));
+    assert(!$world->add($shelf)->failed());
+    assert(!$world->add($crate)->failed());
+
+    for (int32 $i = 0; $i < 60; $i++) {
+        $world->advance(1.0f / 60.0f);
+    }
+    assert($crate->position()->y > 2.2f);
+
+    $shelf->setMass(2.0f);
+    for (int32 $i = 0; $i < 180; $i++) {
+        $world->advance(1.0f / 60.0f);
+    }
+    assert($shelf->position()->y < 0.2f);
+    assert($crate->position()->y < 0.6f);
+}
+
+test a_static_body_is_found_where_it_was_put
+{
+    bt::World $world = quietWorld();
+    bt::Body $post = bt::Body(bt::Shape(box: bt::Vec3(0.5f, 0.5f, 0.5f)), at: bt::Transform(bt::Vec3(0.0f, 0.5f, 0.0f)));
+    assert(!$world->add($post)->failed());
+    $world->advance(1.0f / 60.0f);
+
+    $post->setTransform(bt::Transform(bt::Vec3(8.0f, 0.5f, 0.0f)));
+    assert($world->ray(bt::Vec3(8.0f, 0.5f, 5.0f), bt::Vec3(8.0f, 0.5f, -5.0f)) != null);
+    assert($world->ray(bt::Vec3(0.0f, 0.5f, 5.0f), bt::Vec3(0.0f, 0.5f, -5.0f)) == null);
+}
+
+test a_ghost_follows_in_a_parallel_world
+{
+    bt::World $world = quietWorld();
+    bt::Ghost $zone = bt::Ghost(bt::Shape(box: bt::Vec3(1.0f, 1.0f, 1.0f)), at: bt::Transform(bt::Vec3(9.0f, 1.2f, 0.0f)));
+    bt::Body $ball = bt::Body(bt::Shape(sphere: 0.3f), 1.0f, at: bt::Transform(bt::Vec3(0.0f, 0.3f, 0.0f)));
+    assert(!$world->add($zone)->failed());
+    assert(!$world->add($ball)->failed());
+    $world->advance(1.0f / 60.0f);
+    assert($world->touching($zone)->empty());
+
+    $zone->setPosition(bt::Vec3(0.0f, 1.2f, 0.0f));
+    $world->advance(1.0f / 60.0f);
+    $world->advance(1.0f / 60.0f);
+    assert($world->touching($zone)->count() == 1);
+}

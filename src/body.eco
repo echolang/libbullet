@@ -199,8 +199,8 @@ public class Body
 
     /**
      * New mass, inertia recomputed from the shape. Switching between zero
-     * and non-zero mass while the body is in a world needs a remove and an
-     * add, which is how Bullet re-sorts static and dynamic bodies.
+     * and non-zero mass while the body is in a world takes it out and puts
+     * it back, which is how Bullet re-sorts static and dynamic bodies.
      */
     public function setMass(float32 $mass) : void
     {

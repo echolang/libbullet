@@ -43,6 +43,11 @@ void eco_bt_body_set_transform(eco_bt_body *b, const eco_bt_transform *at)
     b->body->setInterpolationWorldTransform(t);
     b->motion->setWorldTransform(t);
     b->body->activate(true);
+
+    // a step only looks after what moves by itself
+    if (b->world != nullptr && b->body->isStaticObject()) {
+        b->world->world->updateSingleAabb(b->body);
+    }
 }
 
 /*
@@ -116,8 +121,26 @@ float eco_bt_body_get_mass(eco_bt_body *b)
 
 void eco_bt_body_set_mass(eco_bt_body *b, float mass)
 {
+    // a world sorts its bodies by whether they can move as they are added
+    eco_bt_world *w = b->world;
+    bool switches = w != nullptr && b->body->isStaticObject() != (mass == 0.0f);
+    int group = 0;
+    int mask = 0;
+
+    if (switches) {
+        group = b->body->getBroadphaseHandle()->m_collisionFilterGroup;
+        mask = b->body->getBroadphaseHandle()->m_collisionFilterMask;
+        w->world->removeRigidBody(b->body);
+        b->body->setIslandTag(-1);
+    }
+
     b->body->setMassProps(mass, inertia_of(b->body->getCollisionShape(), mass));
     b->body->updateInertiaTensor();
+
+    if (switches) {
+        w->world->addRigidBody(b->body, group, mask);
+    }
+
     b->body->activate(true);
 }
 
@@ -390,6 +413,10 @@ int32_t eco_bt_body_kind(eco_bt_body *b)
  */
 void eco_bt_body_set_kinematic(eco_bt_body *b, uint32_t on)
 {
+    if (b->world != nullptr) {
+        eco_bt_world_kinematic(b->world, b->body, on != 0);
+    }
+
     if (on) {
         // setMassProps(0) marks the body static; kinematic goes on top
         b->body->setMassProps(0, btVector3(0, 0, 0));

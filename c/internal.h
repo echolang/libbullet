@@ -152,6 +152,26 @@ static inline bool touches(const btPersistentManifold *m)
     return false;
 }
 
+static inline bool stands(const btBroadphaseProxy *proxy)
+{
+    const btCollisionObject *o = static_cast<const btCollisionObject *>(proxy->m_clientObject);
+    return o->getInternalType() == btCollisionObject::CO_RIGID_BODY && o->isStaticObject() && !o->isKinematicObject();
+}
+
+/*
+ * Bullet's own rule (group against mask, both ways), less two static
+ * bodies. Ghosts are flagged static too but want their pairs, so only
+ * rigid bodies count.
+ */
+struct EcoPairFilter : public btOverlapFilterCallback
+{
+    bool needBroadphaseCollision(btBroadphaseProxy *a, btBroadphaseProxy *b) const override
+    {
+        return (a->m_collisionFilterGroup & b->m_collisionFilterMask) != 0 &&
+            (b->m_collisionFilterGroup & a->m_collisionFilterMask) != 0 && !(stands(a) && stands(b));
+    }
+};
+
 /*
  * Everything a btSoftRigidDynamicsWorld needs, owned in one place. It is
  * a discrete dynamics world that can also carry soft bodies, and costs
@@ -167,6 +187,25 @@ static inline bool touches(const btPersistentManifold *m)
  * here so a step allocates nothing once they have grown.
  */
 struct eco_bt_world {
+    /*
+     * Leaves out the pairs of two static bodies: neither ever moves the
+     * other. A house of touching walls has thousands, and every step
+     * walked them all.
+     */
+    EcoPairFilter filter;
+
+    /*
+     * The kinematic bodies in the world, so a step finds them without a
+     * walk over everything that stands still.
+     */
+    std::vector<btRigidBody *> kinematics;
+
+    /*
+     * The ghosts in the world, for the same reason. Characters are listed on
+     * their own.
+     */
+    std::vector<btCollisionObject *> watchers;
+
     btSoftBodyRigidBodyCollisionConfiguration *config;
     btCollisionDispatcher *dispatcher;
     btDbvtBroadphase *broadphase;
@@ -219,9 +258,17 @@ struct eco_bt_shape {
 
 struct eco_bt_body {
     eco_bt_object obj;
+
+    /*
+     * The world it is in, null in none: switching what kind of body it is
+     * has to reach that world's lists.
+     */
+    eco_bt_world *world;
     btRigidBody *body;
     btDefaultMotionState *motion;
 };
+
+void eco_bt_world_kinematic(eco_bt_world *w, btRigidBody *body, bool on);
 
 struct eco_bt_constraint {
     btTypedConstraint *constraint;

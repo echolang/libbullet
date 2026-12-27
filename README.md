@@ -27,6 +27,7 @@ The plain API steps with Bullet's accumulator and interpolates into each body's 
 - `Body::setSlot(int32)` and `World::moving(array<BodyPose>&)`: every awake dynamic body's slot and transform in one call, so a step's sync costs what moved, not what exists.
 - `Shape::heightfield(borrowing: HeightSamples)`: a heightfield over heights you already hold, read in place. Nothing is copied or scanned; a write into your array is seen by the next query. `accelerate:` builds Bullet's chunked min/max tree once for fast long rays.
 - `World::reserve(bodies:)`, `World::refresh(Body)` (with `setUpdateAllAabbs(false)`, a moved static refreshes only its own box), and fill-into variants of `events`, `overlap`, `rays` and `debugLines` that reuse the caller's buffer.
+- Two static bodies never pair, and with `setUpdateAllAabbs(false)` a step of a parallel world (`World(threads:)`) walks only what can move: 33 000 sleeping statics cost it 0.04 ms, against 1 ms for Bullet's own loops.
 - `sweep(..., facing: true)` counts only surfaces the shape moves into, so a shape that starts inside something can move out: what collide and slide needs.
 - `Body::setDebugDraw(false)` keeps a huge body (a terrain) out of the debug lines.
 

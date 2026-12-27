@@ -168,6 +168,132 @@ static void forget_shape(eco_bt_world *w, btCollisionShape *shape)
     w->soft->getWorldInfo().m_sparsesdf.RemoveReferences(shape);
 }
 
+/*
+ * Bullet's step walks every object of the world four times, sleeping
+ * scenery included. These two walk only what can move: the dynamic
+ * bodies, the kinematic ones, the characters and the ghosts. What stands
+ * still keeps the island tag it was made with, -1, which is what the full
+ * walk would write, and its box is refreshed when somebody places it.
+ * Rigid worlds only, a soft body is in none of the lists.
+ */
+class EcoIslands : public btSimulationIslandManagerMt
+{
+public:
+    explicit EcoIslands(eco_bt_world *world) : w(world) {}
+
+    void updateActivationState(btCollisionWorld *world, btDispatcher *dispatcher) override
+    {
+        int index = 0;
+        each([&index](btCollisionObject *o) {
+            if (!o->isStaticOrKinematicObject()) {
+                o->setIslandTag(index++);
+            }
+            o->setCompanionId(-1);
+            o->setHitFraction(btScalar(1));
+        });
+
+        initUnionFind(index);
+        findUnions(dispatcher, world);
+    }
+
+    void storeIslandActivationState(btCollisionWorld *world) override
+    {
+        (void)world;
+
+        int index = 0;
+        each([this, &index](btCollisionObject *o) {
+            if (o->isStaticOrKinematicObject()) {
+                o->setIslandTag(-1);
+                o->setCompanionId(-2);
+                return;
+            }
+
+            o->setIslandTag(getUnionFind().find(index));
+            getUnionFind().getElement(index).m_sz = o->getWorldArrayIndex();
+            o->setCompanionId(-1);
+            index++;
+        });
+    }
+
+private:
+    eco_bt_world *w;
+
+    template <typename F> void each(F visit)
+    {
+        btAlignedObjectArray<btRigidBody *> &bodies = w->world->getNonStaticRigidBodies();
+        for (int i = 0; i < bodies.size(); i++) {
+            visit(bodies[i]);
+        }
+
+        for (eco_bt_character *c : w->characters) {
+            visit(c->ghost);
+        }
+    }
+};
+
+class EcoWorldMt : public btDiscreteDynamicsWorldMt
+{
+public:
+    EcoWorldMt(eco_bt_world *world, btConstraintSolverPoolMt *pool)
+        : btDiscreteDynamicsWorldMt(world->dispatcher, world->broadphase, pool, world->large, world->config), w(world)
+    {
+        // the base allocates its manager this way and frees it the same
+        m_islandManager->~btSimulationIslandManager();
+        btAlignedFree(m_islandManager);
+
+        EcoIslands *islands = new (btAlignedAlloc(sizeof(EcoIslands), 16)) EcoIslands(world);
+        islands->setMinimumSolverBatchSize(m_solverInfo.m_minimumSolverBatchSize);
+        m_islandManager = islands;
+    }
+
+protected:
+    void saveKinematicState(btScalar dt) override
+    {
+        for (btRigidBody *body : w->kinematics) {
+            if (body->getActivationState() != ISLAND_SLEEPING) {
+                body->saveKinematicState(dt);
+            }
+        }
+    }
+
+    void updateAabbs() override
+    {
+        if (getForceUpdateAllAabbs()) {
+            btDiscreteDynamicsWorldMt::updateAabbs();
+            return;
+        }
+
+        for (int i = 0; i < m_nonStaticRigidBodies.size(); i++) {
+            // one that was made kinematic since is in the next list too
+            if (!m_nonStaticRigidBodies[i]->isKinematicObject()) {
+                follow(m_nonStaticRigidBodies[i]);
+            }
+        }
+
+        for (btRigidBody *body : w->kinematics) {
+            follow(body);
+        }
+
+        for (eco_bt_character *c : w->characters) {
+            follow(c->ghost);
+        }
+
+        for (btCollisionObject *ghost : w->watchers) {
+            follow(ghost);
+        }
+    }
+
+private:
+    eco_bt_world *w;
+
+    void follow(btCollisionObject *o)
+    {
+        if (o->isActive()) {
+            updateSingleAabb(o);
+        }
+    }
+};
+
 eco_bt_world *eco_bt_world_create(const eco_bt_vec3 *gravity, int32_t solver)
 {
     eco_bt_world *w = new (std::nothrow) eco_bt_world();
@@ -180,6 +306,7 @@ eco_bt_world *eco_bt_world_create(const eco_bt_vec3 *gravity, int32_t solver)
     w->broadphase = new btDbvtBroadphase();
     w->ghosts = new btGhostPairCallback();
     w->broadphase->getOverlappingPairCache()->setInternalGhostPairCallback(w->ghosts);
+    w->broadphase->getOverlappingPairCache()->setOverlapFilterCallback(&w->filter);
     btGImpactCollisionAlgorithm::registerAlgorithm(w->dispatcher);
 
     w->mlcp = nullptr;
@@ -237,6 +364,7 @@ eco_bt_world *eco_bt_world_create_parallel(const eco_bt_vec3 *gravity, int32_t t
     w->broadphase = new btDbvtBroadphase();
     w->ghosts = new btGhostPairCallback();
     w->broadphase->getOverlappingPairCache()->setInternalGhostPairCallback(w->ghosts);
+    w->broadphase->getOverlappingPairCache()->setOverlapFilterCallback(&w->filter);
     btGImpactCollisionAlgorithm::registerAlgorithm(w->dispatcher);
 
     w->mlcp = nullptr;
@@ -244,7 +372,7 @@ eco_bt_world *eco_bt_world_create_parallel(const eco_bt_vec3 *gravity, int32_t t
     w->solver = pool;
     w->large = new btSequentialImpulseConstraintSolverMt();
     w->soft = nullptr;
-    w->world = new btDiscreteDynamicsWorldMt(w->dispatcher, w->broadphase, pool, w->large, w->config);
+    w->world = new EcoWorldMt(w, pool);
     w->world->setInternalTickCallback(on_tick, w, false);
     w->debug = nullptr;
     w->tracking = false;
@@ -289,6 +417,11 @@ void eco_bt_world_destroy(eco_bt_world *w)
 
         if (body != nullptr) {
             w->world->removeRigidBody(body);
+
+            const eco_bt_object *obj = object_of(body);
+            if (obj != nullptr && obj->kind == ECO_BT_BODY) {
+                reinterpret_cast<eco_bt_body *>(const_cast<eco_bt_object *>(obj))->world = nullptr;
+            }
         } else if (soft != nullptr && w->soft != nullptr) {
             w->soft->removeSoftBody(soft);
 
@@ -443,19 +576,41 @@ void eco_bt_world_set_air_density(eco_bt_world *w, float density)
     }
 }
 
+void eco_bt_world_kinematic(eco_bt_world *w, btRigidBody *body, bool on)
+{
+    auto at = std::find(w->kinematics.begin(), w->kinematics.end(), body);
+    if (on && at == w->kinematics.end()) {
+        w->kinematics.push_back(body);
+    } else if (!on && at != w->kinematics.end()) {
+        w->kinematics.erase(at);
+    }
+}
+
+static void enter(eco_bt_world *w, eco_bt_body *body)
+{
+    body->world = w;
+    if (body->body->isKinematicObject()) {
+        eco_bt_world_kinematic(w, body->body, true);
+    }
+}
+
 void eco_bt_world_add_body(eco_bt_world *w, eco_bt_body *body)
 {
     w->world->addRigidBody(body->body);
+    enter(w, body);
 }
 
 void eco_bt_world_add_body_filtered(eco_bt_world *w, eco_bt_body *body, int32_t group, int32_t mask)
 {
     w->world->addRigidBody(body->body, group, mask);
+    enter(w, body);
 }
 
 void eco_bt_world_remove_body(eco_bt_world *w, eco_bt_body *body)
 {
     w->world->removeRigidBody(body->body);
+    body->world = nullptr;
+    eco_bt_world_kinematic(w, body->body, false);
     forget_shape(w, body->body->getCollisionShape());
     forget(w, body->obj.id);
 }
@@ -473,11 +628,13 @@ void eco_bt_world_remove_constraint(eco_bt_world *w, eco_bt_constraint *constrai
 void eco_bt_world_add_ghost(eco_bt_world *w, eco_bt_ghost *ghost, int32_t group, int32_t mask)
 {
     w->world->addCollisionObject(ghost->ghost, group, mask);
+    w->watchers.push_back(ghost->ghost);
 }
 
 void eco_bt_world_remove_ghost(eco_bt_world *w, eco_bt_ghost *ghost)
 {
     w->world->removeCollisionObject(ghost->ghost);
+    w->watchers.erase(std::remove(w->watchers.begin(), w->watchers.end(), ghost->ghost), w->watchers.end());
     forget_shape(w, ghost->ghost->getCollisionShape());
 }
 
